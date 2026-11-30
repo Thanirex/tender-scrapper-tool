@@ -794,7 +794,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return _SITE_CFG[key]?.label || row.display_name || key.toUpperCase();
     }
 
-    // Config display names are descriptive ("Mercy Corps Tenders (RFPs)") and
+    // Config display names are descriptive ("DevNet Jobs India (RFPs)") and
     // too long for a stat card or a badge, so trim them down to the org name.
     const _GENERIC_TAIL = /\s+(tenders?|procurement|solicitations?|bids?|jobs?|rfps?|eois?)$/i;
 

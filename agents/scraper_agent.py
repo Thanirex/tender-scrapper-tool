@@ -54,7 +54,24 @@ class ScraperAgent:
         except PlaywrightTimeout:
             pass
 
-    def _do_search(self, page, site, keyword):
+    @staticmethod
+    def _goto_with_retry(page, url, log=None):
+        """Open a search page, retrying once after a pause on a timeout.
+
+        AfDB normally answers in about 6 s, but on 2026-11-30 it stalled for
+        four minutes and four keywords in a row were lost to a single 45 s
+        timeout each. One pause-and-retry with more headroom rides out a slow
+        patch like that; a second timeout is raised as before.
+        """
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        except PlaywrightTimeout:
+            if log:
+                log("   🔄 Search page timed out — waiting 15 s and trying once more")
+            page.wait_for_timeout(15000)
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+
+    def _do_search(self, page, site, keyword, log=None):
         """Navigate to site and perform a keyword search. Returns count of results.
 
         Navigation waits for the DOM only: the default "load" also waits for
@@ -65,10 +82,10 @@ class ScraperAgent:
         if template:
             # Sites that encode the keyword directly in the URL (no form submit needed)
             url = template.replace("{keyword}", quote(keyword))
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            self._goto_with_retry(page, url, log)
             page.wait_for_timeout(3000)
         else:
-            page.goto(site['url'], wait_until="domcontentloaded", timeout=45000)
+            self._goto_with_retry(page, site['url'], log)
             self._settle(page)
             page.fill(site['search_input_selector'], keyword)
             page.click(site['search_button_selector'])
@@ -172,7 +189,7 @@ class ScraperAgent:
                 page = context.new_page()
 
             try:
-                total = self._do_search(page, site, keyword)
+                total = self._do_search(page, site, keyword, log)
 
                 # URL-template sites (e.g. AfDB, jobin*) expose stable result
                 # hrefs — collect them once and open each directly. Re-running
@@ -199,6 +216,32 @@ class ScraperAgent:
                         total = len(rows)
                 hrefs = [r["href"] for r in rows]
 
+                # Postback sites (DevNet's ASP.NET grid) have no result hrefs:
+                # a row can only be opened by re-running the search (~15 s) and
+                # clicking it, which made DevNet the slowest site of the run.
+                # Each result link's first line of text is the posting's title
+                # (verified 2026-11-30 against the detail page's title), so the
+                # keyword and negative checks run on it here and only rows that
+                # pass are ever opened.
+                listing = []
+                if not hrefs and total:
+                    try:
+                        texts = page.eval_on_selector_all(
+                            site['results_link_selector'],
+                            "els => els.map(e => e.textContent || '')",
+                        )
+                    except Exception:
+                        texts = []
+                    for t in texts:
+                        parts = [ln.strip() for ln in t.splitlines() if ln.strip()]
+                        listing.append({
+                            "title": parts[0] if parts else "",
+                            "text":  " ".join(parts),
+                        })
+                # The browser is still on the results of the search above, so
+                # the first row opened needs no fresh search.
+                on_results_page = True
+
                 log(f"   ↳ Found {total} results.")
 
                 # Tallies for the closing summary — every result is accounted for
@@ -223,7 +266,31 @@ class ScraperAgent:
                             if not self._goto_result(page, hrefs[i], log):
                                 continue
                         else:
-                            self._do_search(page, site, keyword)
+                            listed = listing[i] if i < len(listing) else None
+                            if listed and listed["title"]:
+                                l_title = listed["title"]
+                                if not keyword_matches(keyword, l_title):
+                                    n_title_miss += 1
+                                    log(f"   🚫 Skipping '{l_title[:55]}' — keyword '{keyword}' not in title")
+                                    continue
+                                neg = find_negative_keyword(l_title, team_id=team_id)
+                                if neg:
+                                    n_neg += 1
+                                    log(f"   🚫 Skipping '{l_title[:55]}' — negative keyword '{neg}' in title")
+                                    continue
+                                # DevNet "(Value Members only)" postings open a
+                                # membership paywall (valuemembership.aspx), not
+                                # the posting. Opening one used to cost ~60 s and
+                                # logged it as "Indian Value Membership".
+                                if "value members only" in listed["text"].lower():
+                                    n_err += 1
+                                    log(f"   🔒 '{l_title[:55]}' matches '{keyword}' but is for "
+                                        f"DevNet Value Members only — the posting can't be opened")
+                                    continue
+
+                            if not on_results_page:
+                                self._do_search(page, site, keyword, log)
+                            on_results_page = False
 
                             links = page.locator(site['results_link_selector']).all()
                             if i >= len(links):
@@ -240,16 +307,19 @@ class ScraperAgent:
                         if hrefs and not current_url.startswith("http"):
                             current_url = hrefs[i]
 
+                        # The page has already loaded, so a selector that isn't
+                        # there now won't appear: bounded waits, not Playwright's
+                        # 30 s default per missing element.
                         try:
-                            title = page.locator(site['tender_title_selector']).first.text_content().strip()
+                            title = page.locator(site['tender_title_selector']).first.text_content(timeout=10000).strip()
                         except Exception:
                             try:
-                                title = page.locator("h1, h2").first.text_content().strip()
+                                title = page.locator("h1, h2").first.text_content(timeout=5000).strip()
                             except Exception:
                                 title = f"Result_{i+1}"
 
-                        # DevNet uses ASP.NET postbacks — page.url never changes after click.
-                        # Try multiple strategies to get a stable, shareable job URL.
+                        # DevNet's postback usually lands on jobdescription.aspx?job_id=…;
+                        # if it doesn't, try other ways to get a stable, shareable job URL.
                         if "devnetjobs" in current_url.lower() and "job_id=" not in current_url:
                             job_url = None
 
@@ -271,7 +341,7 @@ class ScraperAgent:
                             # Strategy 2: form action contains job_id (original fallback)
                             if not job_url:
                                 try:
-                                    form_action = page.locator("form").first.get_attribute("action")
+                                    form_action = page.locator("form").first.get_attribute("action", timeout=5000)
                                     if form_action and "job_id=" in form_action:
                                         clean = form_action.lstrip("./")
                                         job_url = (
@@ -284,7 +354,7 @@ class ScraperAgent:
                             # Strategy 3: og:url meta tag
                             if not job_url:
                                 try:
-                                    og = page.locator("meta[property='og:url']").get_attribute("content")
+                                    og = page.locator("meta[property='og:url']").first.get_attribute("content", timeout=3000)
                                     if og and "job_id=" in og:
                                         job_url = og
                                 except Exception:
@@ -308,7 +378,7 @@ class ScraperAgent:
                             continue
 
                         try:
-                            content = page.locator(site['tender_description_selector']).first.text_content().strip()
+                            content = page.locator(site['tender_description_selector']).first.text_content(timeout=10000).strip()
                         except Exception:
                             content = "Could not extract content."
 

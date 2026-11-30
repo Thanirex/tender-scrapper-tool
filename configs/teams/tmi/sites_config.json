@@ -12,7 +12,8 @@
     },
     "ungm": {
         "url": "https://www.ungm.org/Public/Notice",
-        "display_name": "UNGM (UN Global Marketplace)"
+        "display_name": "UNGM (UN Global Marketplace)",
+        "enabled": false
     },
     "nasscom": {
         "url": "https://www.nasscomfoundation.org/requestproposal",

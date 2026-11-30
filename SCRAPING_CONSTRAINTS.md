@@ -110,10 +110,15 @@ Optional keys:
 | `listing_date_selector` | CSS string | URL-template sites only: the date element inside each search-result row. Results whose listed date fails the date filter are skipped (📅) without opening the detail page                                                             |
 | `requires_stealth`      | bool       | Launch Chromium with automation flags hidden and a desktop user agent. If a detail page still shows a Cloudflare challenge, it is fetched over plain HTTP and loaded into the tab instead                                             |
 | `skip_date_filter`      | bool       | Site only exposes a deadline, not a publish date — skip the date check and rely on dedup                                                                                                                                             |
+| `enabled`               | bool       | `false` switches the site off without removing it: the scheduled run skips it and the manual scraper doesn't offer it, while its code, stored tenders and `display_name` stay. Omitted = on. See `site_status.py`                |
+
+**Postback sites (no `search_url_template`, e.g. DevNet):** the first line of each result link's text must be the posting's title. The keyword and negative-keyword checks run on it from the results page, and only rows that pass are opened. Opening a row means re-running the search and clicking it, which costs about 15 s.
 
 ---
 
 ## 4. UNGM-Specific Rules
+
+> **Switched off since 2026-11-30** (`"enabled": false` in every team's sites_config.json). Every search returned HTTP 403 and the listing page no longer loaded for the scraper. The agent and all UNGM wiring are kept for a future alternative route. To restore it, delete the `enabled` line.
 
 - **Anti-forgery token (required):** `/Public/Notice/Search` rejects every POST
   with a bare `400 Bad Request` unless the request carries a

@@ -11,7 +11,8 @@
     },
     "ungm": {
         "url": "https://www.ungm.org/Public/Notice",
-        "display_name": "UNGM (UN Global Marketplace)"
+        "display_name": "UNGM (UN Global Marketplace)",
+        "enabled": false
     },
     "nasscom": {
         "url": "https://www.nasscomfoundation.org/requestproposal",
@@ -165,9 +166,9 @@
         "skip_date_filter": true
     },
     "mercycorps": {
-        "url": "https://www.mercycorps.org/tenders",
+        "url": "https://www.prosperglobal.org/tenders",
         "scraper_type": "mercycorps",
-        "display_name": "Mercy Corps Tenders (RFPs)",
+        "display_name": "Prosper Global Tenders (formerly Mercy Corps)",
         "skip_date_filter": true
     },
     "gcf": {

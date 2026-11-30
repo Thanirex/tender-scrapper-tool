@@ -167,7 +167,9 @@ async def get_config(request: Request, team_id: Optional[str] = Query(default=No
             keywords = json.load(f)
     except Exception:
         keywords = {}
-    return {"sites": list(sites.keys()), "keywords": keywords}
+    # Switched-off sites ("enabled": false) are not offered — see site_status.py.
+    from site_status import enabled_sites
+    return {"sites": list(enabled_sites(sites).keys()), "keywords": keywords}
 
 
 def _log_download(payload: dict, action: str, name: str):
@@ -2027,6 +2029,25 @@ async def websocket_endpoint(
         keywords    = data.get("keywords", [])
         credentials = data.get("credentials", {})
         loop        = asyncio.get_running_loop()
+
+        # The dropdown no longer lists switched-off sites, but a stale page
+        # could still ask for one — refuse it before a session is created.
+        try:
+            from site_status import is_site_enabled
+            _cfg_dir = APP_DIR / "configs" / "teams" / (team_id or "cnk").lower().strip()
+            _cfg_file = (_cfg_dir / "sites_config.json" if (_cfg_dir / "sites_config.json").exists()
+                         else APP_DIR / "sites_config.json")
+            with open(_cfg_file) as _f:
+                _site_entry = json.load(_f).get(site_key)
+        except Exception:
+            _site_entry = None
+        if _site_entry is not None and not is_site_enabled(_site_entry):
+            await websocket.send_json({
+                "type": "error",
+                "message": f"{str(site_key).upper()} is switched off for now and can't be scraped.",
+            })
+            await websocket.close()
+            return
 
         # ── Outbound channel ───────────────────────────────────────────────
         # Every message this run produces goes through one queue written by a

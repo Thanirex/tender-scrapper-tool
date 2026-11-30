@@ -545,18 +545,24 @@ def _run_daily_job_locked(team_id: str, gen: int, resume_run_id: "int | None" = 
     cfg_file = APP_DIR / "configs" / "teams" / team_id / "sites_config.json"
     if not cfg_file.exists():
         cfg_file = APP_DIR / "sites_config.json"
+    disabled_sites: list = []
     try:
         with open(cfg_file, "r") as f:
             sites_cfg = json.load(f)
+        # Sites marked "enabled": false stay in the config (and in the code)
+        # but are not scraped — see site_status.py.
+        from site_status import is_site_enabled
+        disabled_sites = [k for k, v in sites_cfg.items() if not is_site_enabled(v)]
         # UNGM has its own agent and its own phase, so it is never dispatched
         # through the standard-site loop.
-        standard_sites = [k for k in sites_cfg if k != "ungm"]
+        standard_sites = [k for k in sites_cfg
+                          if k != "ungm" and k not in disabled_sites]
     except Exception as cfg_err:
         logger.warning(f"[TAiQ Cron] Could not load sites_config for team {team_id}: {cfg_err}")
 
     # UNGM's public notices need no account: the agent reads /Public/Notice
     # anonymously, so the run no longer depends on UNGM_EMAIL/UNGM_PASSWORD.
-    ungm_enabled = "ungm" in sites_cfg
+    ungm_enabled = "ungm" in sites_cfg and "ungm" not in disabled_sites
 
     if not ungm_enabled and not standard_sites:
         logger.error(f"[TAiQ Cron] No scrapable sites for team {team_id} — job aborted.")
@@ -626,6 +632,12 @@ def _run_daily_job_locked(team_id: str, gen: int, resume_run_id: "int | None" = 
             f"Run #{run_id} started ({team_id.upper()}) — {len(keywords)} keywords × {num_sites} site(s): "
             f"{', '.join(site_labels)}"
         )
+        if disabled_sites:
+            # No run_stats marker emoji here (⏭ ⏩ 🚫 ⚠️ ❌) — this is not a rejection.
+            _write_log(
+                "⏸️ Switched off in sites_config.json, not scanned: "
+                + ", ".join(s.upper() for s in disabled_sites)
+            )
         logger.info(f"[TAiQ Cron] Run #{run_id} ({team_id}) started — {total_kw} keyword/site combinations")
 
         total_tenders = 0
@@ -709,7 +721,8 @@ def _run_daily_job_locked(team_id: str, gen: int, resume_run_id: "int | None" = 
         scan_ungm = ungm_enabled and not _already_handled("ungm")
         if scan_ungm:
             _write_log(f"🌐 Phase 1 / {num_sites} — UNGM ({len(keywords)} keywords)")
-        elif not ungm_enabled:
+        elif "ungm" not in sites_cfg:
+            # (Switched off via "enabled": false is announced on the run's first line.)
             _write_log("⏭️ Skipping UNGM — not in this team's sites_config.json.")
 
         def on_ungm_tender_ready(res: dict):

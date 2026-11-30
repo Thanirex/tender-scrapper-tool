@@ -1,8 +1,16 @@
-"""Mercy Corps tenders scraper — https://www.mercycorps.org/tenders
+"""Mercy Corps tenders scraper — https://www.prosperglobal.org/tenders
+
+Mercy Corps now trades as Prosper Global: since Nov 2026 mercycorps.org/tenders
+301-redirects to prosperglobal.org/tenders, which serves the same Drupal theme.
+The site key stays "mercycorps" so stored tenders, dedup rows and the
+`summary on MERCYCORPS:` report marker are untouched.
 
 The tenders page is a plain server-rendered Drupal view: one GET returns the
 complete markup, so this agent uses `requests` + regex with no Playwright.
-Verified structure (2026-08):
+When nothing is open the view renders as an empty
+`<div class="c-view c-view--tenders …"></div>`; the agent reports that as "no
+open tenders" and warns only when the markup no longer looks like this.
+Verified structure (2026-08, on mercycorps.org):
 
     listing row:  <a href="/tenders/<slug>" class="c-button-box__link">
                     <h3 class="c-button-box__title">TITLE</h3></a>
@@ -54,6 +62,10 @@ _ROW_LINK_RE = re.compile(
 _TIME_RE = re.compile(
     r'<time[^>]*datetime="([^"]+)"[^>]*>(.*?)</time>', re.IGNORECASE | re.DOTALL
 )
+# Telling "nothing open today" apart from "markup changed": the tenders view
+# container, and any link to a tender detail page anywhere on the listing.
+_VIEW_RE = re.compile(r'class="[^"]*\bc-view--tenders\b', re.IGNORECASE)
+_ANY_TENDER_LINK_RE = re.compile(r'href="(?:https?://[^"/]+)?/tenders/[^"#?/]+"', re.IGNORECASE)
 
 # ── Detail ───────────────────────────────────────────────────────────────────
 _ARTICLE_RE = re.compile(
@@ -115,21 +127,34 @@ def _ist_date_str(iso: str) -> str:
 
 
 class MercyCorpsScraperAgent:
-    BASE_URL = "https://www.mercycorps.org"
-    LIST_URL = "https://www.mercycorps.org/tenders"
+    BASE_URL = "https://www.prosperglobal.org"
+    LIST_URL = "https://www.prosperglobal.org/tenders"
 
     def __init__(self):
         # One agent instance is reused across every keyword of a run (both by
         # api.py and cron_runner.py), so the listing is fetched once, not once
         # per keyword.
         self._cached_rows = None
+        # Set by _fetch_rows: why the listing is what it is, logged once.
+        self._listing_notes: list = []
 
     # ── listing ──────────────────────────────────────────────────────────────
     def _fetch_rows(self) -> list:
+        self._listing_notes = []
         resp = requests.get(self.LIST_URL, headers=_HEADERS, timeout=40)
         resp.raise_for_status()
         resp.encoding = "utf-8"          # Drupal serves UTF-8; don't let requests guess
         html = resp.text
+
+        # A redirect to another domain is how the mercycorps.org → prosperglobal.org
+        # move first showed up. Requests follows it fine, but say so, so the
+        # URL can be updated before the old domain stops redirecting.
+        final_host = urlparse(resp.url).netloc.lower()
+        if final_host and final_host != urlparse(self.LIST_URL).netloc.lower():
+            self._listing_notes.append(
+                f"ℹ️ The tenders page now redirects to {resp.url} — update LIST_URL in "
+                f"mercycorps_scraper_agent.py and the url in sites_config.json"
+            )
 
         # The last row has no following anchor to bound it — stop at the end of
         # the document body so the footer's markup can't leak into its fields.
@@ -163,6 +188,24 @@ class MercyCorpsScraperAgent:
                 "close_iso":  close_iso,
                 "close_disp": _strip_tags(close_disp),
             })
+
+        if not rows:
+            body = html[:tail]
+            n_links = len(set(_ANY_TENDER_LINK_RE.findall(body)))
+            if n_links:
+                self._listing_notes.append(
+                    f"❌ Mercy Corps listing shows {n_links} tender link(s) but none could be "
+                    f"read — the page markup has changed; update _ROW_LINK_RE"
+                )
+            elif not _VIEW_RE.search(body):
+                self._listing_notes.append(
+                    "❌ Mercy Corps tenders list not found on the page — the page layout "
+                    "has changed; check LIST_URL and the regexes in mercycorps_scraper_agent.py"
+                )
+            else:
+                self._listing_notes.append(
+                    "ℹ️ No open tenders on the Prosper Global (Mercy Corps) page right now"
+                )
         return rows
 
     # ── main entry point ─────────────────────────────────────────────────────
@@ -183,7 +226,9 @@ class MercyCorpsScraperAgent:
         if self._cached_rows is None:
             try:
                 self._cached_rows = self._fetch_rows()
-                log(f"   ↳ {len(self._cached_rows)} tender(s) listed on Mercy Corps")
+                log(f"   ↳ {len(self._cached_rows)} tender(s) listed on Prosper Global (Mercy Corps)")
+                for note in self._listing_notes:
+                    log(f"   {note}")
             except Exception as e:
                 log(f"❌ Mercy Corps listing fetch error: {e}")
                 self._cached_rows = None
@@ -341,7 +386,7 @@ class MercyCorpsScraperAgent:
         # ── Page text for the summarizer ─────────────────────────────────────
         detail_lines = [
             f"Bid Title: {title}",
-            "Inviting Authority: Mercy Corps",
+            "Inviting Authority: Prosper Global (formerly Mercy Corps)",
         ]
         if office:
             detail_lines.append(f"Tendering Office: {office}")
