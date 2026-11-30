@@ -47,7 +47,9 @@ async def taiq_date(
     if not run:
         return {"run": None, "tenders": []}
     tenders = db.get_cron_tenders(run["id"], keyword=keyword, team_id=team_id)
-    return {"run": run, "tenders": tenders}
+    # site_key -> display_name for the report card's per-website cards
+    from routers.dashboard_router import _site_display_names
+    return {"run": run, "tenders": tenders, "site_names": _site_display_names(team_id)}
 
 
 @router.get("/run/{run_id}")
