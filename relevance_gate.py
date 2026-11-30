@@ -48,7 +48,11 @@ from date_utils import now_ist_naive
 
 _DEFAULTS = {
     "enabled": False,
-    "model": "gemini-2.5-flash-lite",
+    # gemini-2.5-flash-lite is closed to new API keys (2026-11-30) — Google
+    # retires Lite models regularly, so a retired model falls through to the
+    # next one in fallback_models instead of switching the gate off.
+    "model": "gemini-3.5-flash-lite",
+    "fallback_models": ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"],
     "api_key_env": "GEMINI_FLASH_API_KEY",
     # Stage 1 verdicts that go on to the Stage 2 scope check
     "accept": ["relevant", "maybe"],
@@ -73,6 +77,7 @@ _call_lock   = threading.Lock()    # one Gemini call at a time, spaced out
 _last_call   = 0.0
 _paused_until = 0.0
 _clients: dict = {}
+_dead_models: set = set()          # models Google refused as retired/unknown
 _cfg_cache: dict = {}              # team -> (mtime, cfg)
 _profile_cache: dict = {}          # team -> (stamp, profile dict)
 _saved_notes: dict = {}            # url/title -> note, consumed by db.py
@@ -267,14 +272,35 @@ def _client(api_key: str):
     return _clients[api_key]
 
 
+_MODEL_GONE_RE = re.compile(
+    r"no longer available|not found|NOT_FOUND|is not supported|deprecated|404",
+    re.IGNORECASE,
+)
+
+
+def _live_model(cfg: dict) -> "str | None":
+    for m in [cfg["model"], *cfg.get("fallback_models", [])]:
+        if m and m not in _dead_models:
+            return m
+    return None
+
+
 def _call(cfg: dict, system: str, prompt: str, log, json_mode: bool = True) -> "str | None":
-    """One Gemini call, or None. Never raises, never waits out a rate limit."""
+    """One Gemini call, or None. Never raises, never waits out a rate limit.
+
+    A model Google reports as retired/unknown is dropped for the rest of the
+    process and the call moves straight on to the next fallback model.
+    """
     global _last_call, _paused_until
     key = os.getenv(cfg["api_key_env"], "").strip()
     if not key or time.time() < _paused_until:
         return None
+    model = _live_model(cfg)
+    if not model:
+        return None
     if not _take_budget(cfg, log):
         return None
+    retry_model = False
     with _call_lock:
         wait = _last_call + float(cfg["min_seconds_between_calls"]) - time.monotonic()
         if wait > 0:
@@ -287,7 +313,7 @@ def _call(cfg: dict, system: str, prompt: str, log, json_mode: bool = True) -> "
                 response_mime_type="application/json" if json_mode else "text/plain",
             )
             resp = _client(key).models.generate_content(
-                model=cfg["model"], contents=prompt, config=conf)
+                model=model, contents=prompt, config=conf)
             return (resp.text or "").strip() or None
         except Exception as e:
             err = str(e)
@@ -296,11 +322,22 @@ def _call(cfg: dict, system: str, prompt: str, log, json_mode: bool = True) -> "
                 log(f"   ⚠️ [AI gate] Flash-Lite rate limit reached — AI checks paused "
                     f"for {int(cfg['pause_after_rate_limit_s']) // 60} min; keyword "
                     f"matching carries on as normal")
+            elif _MODEL_GONE_RE.search(err):
+                _dead_models.add(model)
+                nxt = _live_model(cfg)
+                log(f"   ⚠️ [AI gate] Google no longer serves '{model}' to this key — "
+                    + (f"switching to '{nxt}'. Update \"model\" in relevance_gate.json."
+                       if nxt else "no fallback model left; AI checks are off. "
+                                   "Update \"model\" in relevance_gate.json."))
+                retry_model = bool(nxt)
             else:
                 log(f"   ⚠️ [AI gate] Flash-Lite call failed ({type(e).__name__}): {err[:160]}")
-            return None
+            if not retry_model:
+                return None
         finally:
             _last_call = time.monotonic()
+    # Outside the lock: same request on the next model (budget is re-checked)
+    return _call(cfg, system, prompt, log, json_mode)
 
 
 def _parse_json(raw: "str | None"):

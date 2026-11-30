@@ -416,8 +416,11 @@ emoji silently breaks the rejection counts on every report card.
 ## 13. AI Relevance Gate — Title Misses Get a Second Look (CNK only)
 
 `relevance_gate.py`, added 2026-11-30. A tender whose title lacks the searched
-keyword is no longer always dropped: Gemini 2.5 Flash-Lite judges it against
+keyword is no longer always dropped: Gemini Flash-Lite judges it against
 the team's company profile, and in-scope ones are saved as an **AI match**.
+Model: `gemini-3.5-flash-lite` (`gemini-2.5-flash-lite` was closed to new keys
+on 2026-11-30). If Google retires the configured model, the gate logs it once
+and moves to the next entry in `fallback_models`.
 
 | Stage | What runs | Cost control |
 | ----- | --------- | ------------ |
