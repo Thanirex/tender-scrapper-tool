@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 
 class TradeMarkAfricaScraperAgent:
@@ -39,6 +40,14 @@ class TradeMarkAfricaScraperAgent:
                 self._cached_posts = posts
                 log(f"   ↳ {len(posts)} tender(s) on the procurement page")
 
+            # AI gate: screen the titles that miss this keyword (cached, CNK only)
+            listed = [(html_mod.unescape(p_.get("title", {}).get("rendered", "")).strip(),
+                       p_.get("link", "")) for p_ in posts]
+            relevance_gate.prescreen(self, "trademarkafrica", keyword, [
+                (t, u, "") for t, u in listed
+                if t and u and not keyword_matches(keyword, t)
+            ], team_id, log)
+
             n_title_miss = n_neg = n_dup = n_opened = 0
             for post in posts:
                 title = html_mod.unescape(post.get("title", {}).get("rendered", "")).strip()
@@ -47,9 +56,12 @@ class TradeMarkAfricaScraperAgent:
                 if not title or not url:
                     continue
 
+                ai = None
                 if not keyword_matches(keyword, title):
-                    n_title_miss += 1
-                    continue
+                    ai = relevance_gate.rescue(self, "trademarkafrica", keyword, title, url, team_id, log)
+                    if not ai:
+                        n_title_miss += 1
+                        continue
 
                 neg = find_negative_keyword(title, team_id=team_id)
                 if neg:
@@ -66,6 +78,8 @@ class TradeMarkAfricaScraperAgent:
                 log(f"   📄 Opening: {title[:70]}")
                 base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "trademarkafrica"
                 rec  = self._process_post(post, keyword, base, log, db, team_id=team_id)
+                if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                    rec = None
                 if rec:
                     results.append(rec)
                     if on_result_ready:

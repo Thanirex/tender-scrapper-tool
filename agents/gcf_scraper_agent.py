@@ -47,6 +47,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 from date_utils import is_deadline_active, IST
 
 # ── Selectors ────────────────────────────────────────────────────────────────
@@ -337,15 +338,24 @@ class GreenClimateFundScraperAgent:
 
         n_miss = n_neg = n_closed = n_dup = n_opened = n_err = 0
 
+        # AI gate: screen the titles that miss this keyword (cached, CNK only)
+        relevance_gate.prescreen(self, "gcf", keyword, [
+            (r["title"], f"{self.LIST_URL}&ref={_base_id(r['id'])}", "")
+            for r in rows if not keyword_matches(keyword, r["title"])
+        ], team_id, log)
+
         for row in rows:
             try:
                 title = row["title"]
                 url   = f"{self.LIST_URL}&ref={_base_id(row['id'])}"
 
                 # 1. Positive keyword: title only, whole word (keyword_utils)
+                ai = None
                 if not keyword_matches(keyword, title):
-                    n_miss += 1
-                    continue
+                    ai = relevance_gate.rescue(self, "gcf", keyword, title, url, team_id, log)
+                    if not ai:
+                        n_miss += 1
+                        continue
 
                 # 2. Negative keywords, stage 1: on what the listing shows
                 neg = find_negative_keyword(title, team_id=team_id)
@@ -375,6 +385,8 @@ class GreenClimateFundScraperAgent:
                 # The browser is closed before on_result_ready runs, so it isn't
                 # held open during the slow summarizer call.
                 rec = self._extract_detail(row, url, keyword, base, log, db=db, team_id=team_id)
+                if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                    rec = None
                 if rec:
                     results.append(rec)
                     if on_result_ready:

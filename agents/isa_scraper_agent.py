@@ -29,6 +29,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 from date_utils import is_deadline_active
 
 _UA = (
@@ -124,6 +125,23 @@ class ISAScraperAgent:
 
         n_miss = n_neg = n_closed = n_dup = n_err = 0
 
+        # AI gate: screen open notices that miss this keyword (cached, CNK only).
+        # Same identity (title + per-ref URL) as the rescue call in the loop.
+        def _isa_url(it):
+            ref = (it.get("refNo") or "").strip()
+            return f"{self.PAGE_URL}?ref={urllib.parse.quote(ref, safe='')}" if ref else self.PAGE_URL
+        relevance_gate.prescreen(self, "isa", keyword, [
+            ((it.get("title") or "").strip(), _isa_url(it),
+             (it.get("tenderDescription") or "").strip())
+            for it in items
+            if (it.get("title") or "").strip()
+            and not keyword_matches(keyword, (it.get("title") or "").strip(),
+                                    (it.get("tenderDescription") or ""),
+                                    (it.get("refNo") or ""))
+            and not ((it.get("endDate") or "").strip()
+                     and not is_deadline_active((it.get("endDate") or "").strip()))
+        ], team_id, log)
+
         for item in items:
             try:
                 title = (item.get("title") or "").strip()
@@ -146,9 +164,13 @@ class ISAScraperAgent:
                 )
 
                 # 1. Positive keyword — whole-word (keyword_utils), never substring
+                ai = None
                 if not keyword_matches(keyword, title, searchable):
-                    n_miss += 1
-                    continue
+                    ai = relevance_gate.rescue(self, "isa", keyword, title,
+                                               _isa_url(item), team_id, log)
+                    if not ai:
+                        n_miss += 1
+                        continue
 
                 # 2. Negative keywords
                 neg = find_negative_keyword(title, searchable, team_id=team_id)
@@ -289,6 +311,8 @@ class ISAScraperAgent:
                     "endDate":        end_date,
                     "deadline":       end_date,
                 }
+                if ai and not relevance_gate.confirm(rec, ai, log):
+                    continue
                 results.append(rec)
                 if on_result_ready:
                     on_result_ready(rec)

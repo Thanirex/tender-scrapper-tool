@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 # Page is built with Elementor. Each tender entry sits in its own inner
 # container (e-con / elementor-column) which holds sibling widgets:
@@ -140,15 +141,26 @@ class AfrosaiScraperAgent:
 
             base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "afrosai"
 
+            # AI gate: screen the entries that miss this keyword (cached, CNK only)
+            relevance_gate.prescreen(self, "afrosai", keyword, [
+                (t["title"], (t["links"] or [self.PAGE_URL])[0], t["text"]) for t in tenders
+                if not keyword_matches(keyword, t["title"], t["text"])
+            ], team_id, log)
+
             n_miss = n_neg = n_dup = 0
             for tender in tenders:
                 title = tender["title"]
                 text  = tender["text"]
                 links = tender["links"]
 
+                ai = None
                 if not keyword_matches(keyword, title, text):
-                    n_miss += 1
-                    continue
+                    ai = relevance_gate.rescue(self, "afrosai", keyword, title,
+                                               links[0] if links else self.PAGE_URL,
+                                               team_id, log)
+                    if not ai:
+                        n_miss += 1
+                        continue
 
                 neg = find_negative_keyword(title, text, team_id=team_id)
                 if neg:
@@ -200,6 +212,8 @@ class AfrosaiScraperAgent:
                     "site":       "afrosai",
                     "deadline":   tender.get("deadline", ""),
                 }
+                if ai and not relevance_gate.confirm(rec, ai, log):
+                    continue
                 results.append(rec)
                 if on_result_ready:
                     on_result_ready(rec)

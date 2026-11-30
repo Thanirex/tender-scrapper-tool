@@ -375,7 +375,9 @@ emoji silently breaks the rejection counts on every report card.
 | `⏭`                                                   | archived / expired / closed                                                                                                                                                                                               |
 | `⏩`                                                   | duplicate (already collected)                                                                                                                                                                                             |
 | `⚠️` + `Error on row` or `Row error`             | row-level scrape error                                                                                                                                                                                                    |
-| `📊 '<kw>' summary on <SITE>: N …`                    | per-keyword rollup — counts in prose (`N without the keyword`, `N blocked by negative keywords`, `N older than 24h`, `N missing a publish date`, `N archived/expired`, `N already collected`, `N errored`) |
+| `📊 '<kw>' summary on <SITE>: N …`                    | per-keyword rollup — counts in prose (`N without the keyword`, `N blocked by negative keywords`, `N older than <H>h` (any hour count), `N missing a publish date`, `N archived/expired`, `N already collected`, `N errored`). The literal `summary on <SITE>:` is required — a line without it is ignored entirely |
+| `cached listing` (any case)                            | marks the site as **whole-listing** (see below)                                                                                                                                                                          |
+| `🧠 AI match confirmed`                                | one AI-gate rescue that is going on to be saved (`ai_matched`, not a rejection) — every other `🧠` line is ignored                                                                                                      |
 | `🌐 Phase X / Y — SITE` (cron only)                   | switches the site all following lines are attributed to                                                                                                                                                                   |
 | `✅ Saved tender #N` (cron only)                       | one saved tender                                                                                                                                                                                                          |
 | `N tenders processed for '<kw>'` (UNGM)                | one keyword finished                                                                                                                                                                                                      |
@@ -396,3 +398,94 @@ emoji silently breaks the rejection counts on every report card.
    markers above — a job posting is still **saved**, so counting it as a
    rejection would make `listed` stop reconciling. Job counts come from the
    `tender_type` column, never from the log stream.
+6. **Whole-listing agents.** If the agent reads the site's entire listing and
+   filters it locally for each keyword (no server-side search), its summary
+   repeats the same N items for every keyword. Summing those inflated the
+   report (DRC once showed 40,662 "looked at" = 502 rows × 81 keywords). Such
+   sites are counted once: `listed` = the largest per-keyword listing, and
+   "keyword not in title" = listing items that no keyword matched. Either log
+   `(using cached listing)` from the 2nd keyword on (auto-detected) or add the
+   site key to `WHOLE_LISTING_SITES` in `run_stats.py`.
+7. A search that fails must still end with the `📊 … summary on <SITE>:` line
+   (with `N errored`), so the keyword is counted and the card shows the error
+   rather than "No results" (see `reliefweb_scraper_agent.py`).
+8. Wire the AI relevance gate (§13) into the agent's title-miss branch.
+
+---
+
+## 13. AI Relevance Gate — Title Misses Get a Second Look (CNK only)
+
+`relevance_gate.py`, added 2026-11-30. A tender whose title lacks the searched
+keyword is no longer always dropped: Gemini 2.5 Flash-Lite judges it against
+the team's company profile, and in-scope ones are saved as an **AI match**.
+
+| Stage | What runs | Cost control |
+| ----- | --------- | ------------ |
+| 1. Title screen | `prescreen()` before the row loop: the titles that missed, 40 per call | verdicts cached per item in `<DATA_DIR>/relevance_cache.sqlite3` — an item is judged once, ever (until the profile changes) |
+| Pick | `rescue()` at the title-miss branch: "relevant"/"maybe" → open it | at most `max_rescues_per_site` (10) per site per run; never the same item twice in a run |
+| 2. Scope check | `confirm(rec, ai, log)` just before `on_result_ready`: first ~6k chars of the notice | "no" is cached, so a rejected item is never reopened |
+| Level 1 | unchanged (main summarizer model) | — |
+
+Sites whose title is only known on the detail page (AfDB, Job-in-*) use
+`check_detail()` — Stage 2 directly on the description.
+
+- **On/off:** `configs/teams/<team>/relevance_gate.json` (`"enabled": true`) —
+  only CNK has one. Needs `GEMINI_FLASH_API_KEY` (a free-tier key; separate from
+  `GEMINI_API_KEY` on purpose). No key → the gate is silently off.
+- **Free tier:** calls ≥ 5 s apart, `max_calls_per_day` budget (900), and a
+  429 pauses the gate 10 min instead of retrying. Every failure means "no
+  rescue" — the gate never blocks or loses a keyword-matched tender.
+- **Company profile:** written once by Flash-Lite from `Keywords.json` +
+  `negative_keywords.json` into `<DATA_DIR>/company_profile_<team>.json`;
+  rewritten when keywords change. A `company_profile.json` committed in
+  `configs/teams/<team>/` takes precedence (`"edited_by_hand": true` keeps it).
+  Changing the profile re-screens every cached item once.
+- **Tagging:** `confirm()` leaves a note keyed by **title** (never URL — IDI
+  gives every tender the same URL); `db.record_*_tender()` stores it in the
+  new `ai_match` column. UI: "AI match" pill (Status page, TAiQ cards) and
+  `ai_matched` on the run report.
+- **Wiring pattern** (copy from `drc_scraper_agent.py`):
+  ```python
+  relevance_gate.prescreen(self, SITE, keyword, [(title, url, snippet) for misses], team_id, log)
+  ai = None
+  if not keyword_matches(keyword, title):
+      ai = relevance_gate.rescue(self, SITE, keyword, title, url, team_id, log)
+      if not ai:
+          n_title_miss += 1
+          continue
+  ...
+  if rec and ai and not relevance_gate.confirm(rec, ai, log):
+      rec = None
+  ```
+  The `(title, url)` passed to `prescreen` and `rescue` must be identical — it
+  is the cache key. Not wired: UNGM (off), LIC (TMI only), Gatsby Africa (keeps
+  only keyword-matched links, nothing to screen).
+
+---
+
+## 14. GIZ Procurement (`giz`, added 2026-11-30, CNK)
+
+`agents/giz_scraper_agent.py` — GIZ's international tender portal
+(ausschreibungen.giz.de, a cosinex/DTVP "Vergabemarktplatz"). Plain
+`requests`, no Playwright; everything used is public.
+
+- **Listing, not the search box.** The home page lists notices newest first,
+  20 per page; the agent reads pages until it passes the publication window
+  (normally 1 page), once per run, and matches every keyword against those
+  titles. Same result as searching each keyword, with 1–2 requests instead of
+  81. Whole-listing site (`WHOLE_LISTING_SITES`).
+- **Dates:** "Published" carries an exact German-time stamp
+  ("29.11.2026 um 17:36 Uhr"); it is converted to ISO with the CET/CEST offset
+  computed in code (no tz database needed) and checked to the minute.
+- **Not open:** listing type "Vergebener Auftrag" (contract awarded) and
+  "Vorinformation" (prior information, deadline "nv") are skipped as ⏭.
+- **Documents:** project room `…/project/<ID>/en/documents`; every file
+  downloads anonymously (the "Download all as zip" link is skipped — the files
+  are fetched one by one). "Join now" needs a GIZ login and is never used.
+- **Level 1 = ToR first.** `build_combined_text()` sends the Terms of Reference
+  (a `serviceDescription` file named ToR / Terms of Reference /
+  Leistungsbeschreibung / Scope of Work, else the first specification PDF/DOCX)
+  first, then the notice details (`/en/processdata`), then the other
+  specification, cover-letter, misc and contract documents. Fill-in forms and
+  spreadsheets are downloaded but not sent to Level 1.
+- The portal is GIZ-wide (all countries), not India-only.

@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_date_or_deadline_valid
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 
 class AUScraperAgent:
@@ -42,15 +43,26 @@ class AUScraperAgent:
                 bids = self._collect_all_bids(page, log)
                 log(f"   ↳ {len(bids)} bid(s) found on page")
 
+                # AI gate: screen open titles that miss this keyword (cached, CNK only)
+                relevance_gate.prescreen(self, "au", keyword, [
+                    (b["title"], b["url"], "") for b in bids
+                    if not keyword_matches(keyword, b["title"])
+                    and b["release_date"]
+                    and is_date_or_deadline_valid(b["release_date"], max_age_hours)
+                ], team_id, log)
+
                 n_title_miss = n_neg = n_stale = n_no_date = n_dup = n_opened = 0
                 for bid in bids:
                     title        = bid["title"]
                     url          = bid["url"]
                     release_date = bid["release_date"]
 
+                    ai = None
                     if not keyword_matches(keyword, title):
-                        n_title_miss += 1
-                        continue
+                        ai = relevance_gate.rescue(self, "au", keyword, title, url, team_id, log)
+                        if not ai:
+                            n_title_miss += 1
+                            continue
 
                     neg = find_negative_keyword(title, team_id=team_id)
                     if neg:
@@ -78,6 +90,8 @@ class AUScraperAgent:
                     log(f"   📄 Opening: {title[:70]}")
                     base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "au"
                     rec = self._extract_tender(ctx, url, keyword, title, release_date, base, log, db, team_id=team_id)
+                    if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                        rec = None
                     if rec:
                         results.append(rec)
                         if on_result_ready:

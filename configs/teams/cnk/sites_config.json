@@ -170,5 +170,10 @@
         "scraper_type": "gcf",
         "display_name": "Green Climate Fund (GCF) Procurement",
         "skip_date_filter": true
+    },
+    "giz": {
+        "url": "https://ausschreibungen.giz.de/Satellite/company/welcome.do",
+        "scraper_type": "giz",
+        "display_name": "GIZ Procurement (Vergabemarktplatz)"
     }
 }

@@ -42,30 +42,73 @@ REASON_LABELS = {
     "error":      "errored while scraping",
 }
 
-# Phrases used in the agents' 📊 summary lines, mapped to reasons
+# Phrases used in the agents' 📊 summary lines, mapped to reasons.
+# "older than Nh" takes any hour count: agents print the run's max_age_hours,
+# which is not always 24 (manual runs can widen the window).
 _SUMMARY_PHRASES = {
-    "title_miss": re.compile(r"(\d+)\s+without the keyword"),
+    "title_miss": re.compile(r"(\d+)\s+without (?:the )?keyword"),
     "negative":   re.compile(r"(\d+)\s+blocked by negative keywords"),
-    "stale":      re.compile(r"(\d+)\s+older than 24h"),
+    "stale":      re.compile(r"(\d+)\s+older than \d+h"),
     "no_date":    re.compile(r"(\d+)\s+missing a (?:publish )?date"),
     "closed":     re.compile(r"(\d+)\s+archived/expired"),
     "duplicate":  re.compile(r"(\d+)\s+already collected"),
-    "error":      re.compile(r"(\d+)\s+errored"),
+    "error":      re.compile(r"(\d+)\s+(?:errored|failed to load)"),
 }
 
 _SUMMARY_LISTED = re.compile(r"summary on [^:]+:\s*(\d+)")
+
+# Sites whose agent reads the site's WHOLE listing and filters it locally for
+# every keyword (no server-side search). Their 📊 summary repeats the same N
+# listed items for each keyword, so summing per keyword inflates "looked at"
+# (DRC: 502 rows × 81 keywords = 40,662). For these sites the report counts
+# the listing once, and "keyword not in title" becomes the listing items that
+# none of the keywords matched. Agents that log "(using cached listing)" are
+# detected automatically; list any other whole-listing agent here.
+WHOLE_LISTING_SITES = frozenset({
+    "acbf", "afrosai", "au", "chai", "drc", "fhi360", "gcf", "giz", "idi", "isa",
+    "jsi", "lic", "mercycorps", "nasscom", "trademarkafrica", "worldbank",
+})
+_CACHED_LISTING = re.compile(r"cached listing", re.IGNORECASE)
+# relevance_gate.py: a tender whose title lacked the keyword but whose scope
+# the AI confirmed. Not a rejection — it goes on to be saved.
+_AI_MATCH_MARK  = "🧠 AI match confirmed"
 _KEYWORD_LINE   = re.compile(r"Keyword:\s*'(.+?)'")
 # Cron-runner lines: site phase transitions and per-tender saves
 _PHASE_LINE     = re.compile(r"🌐 Phase \d+\s*/\s*\d+ — (\S+)")
 _SAVED_MARK     = "✅ Saved tender #"
 
 
-def _new_site() -> dict:
+def _new_site(site: str = "") -> dict:
     return {
         "listed": 0,
         "saved": 0,
         "keywords_done": 0,
         "rejected": {k: 0 for k in REASON_KEYS},
+        "ai_matched": 0,
+        # Whole-listing bookkeeping (see WHOLE_LISTING_SITES)
+        "whole_listing": site in WHOLE_LISTING_SITES,
+        "listing_size": 0,
+    }
+
+
+def _site_view(d: dict) -> dict:
+    """Report-card numbers for one site's raw tallies."""
+    rejected = dict(d["rejected"])
+    if d["whole_listing"]:
+        # Count the shared listing once; every listing item that was not
+        # saved or rejected for another reason matched none of the keywords.
+        other  = sum(v for k, v in rejected.items() if k != "title_miss")
+        listed = max(d["listing_size"], d["saved"] + other)
+        rejected["title_miss"] = listed - d["saved"] - other
+    else:
+        listed = max(d["listed"], sum(rejected.values()) + d["saved"])
+    return {
+        "listed":         listed,
+        "saved":          d["saved"],
+        "keywords_done":  d["keywords_done"],
+        "rejected":       rejected,
+        "rejected_total": sum(rejected.values()),
+        "ai_matched":     d.get("ai_matched", 0),
     }
 
 
@@ -97,7 +140,7 @@ class RunStatsCollector:
         with self._lock:
             self._flush_block()
             self._site = site
-            self._sites.setdefault(site, _new_site())
+            self._sites.setdefault(site, _new_site(site))
 
     def record_saved(self, site: str = ""):
         with self._lock:
@@ -125,6 +168,14 @@ class RunStatsCollector:
 
             if "📊" in msg and "summary on" in msg:
                 self._reconcile_summary(data, msg)
+                return
+
+            if _CACHED_LISTING.search(msg):
+                data["whole_listing"] = True
+                return
+
+            if _AI_MATCH_MARK in msg:
+                data["ai_matched"] += 1
                 return
 
             m = _KEYWORD_LINE.search(msg)
@@ -165,7 +216,9 @@ class RunStatsCollector:
     def _reconcile_summary(self, data: dict, msg: str):
         m = _SUMMARY_LISTED.search(msg)
         if m:
-            data["listed"] += int(m.group(1))
+            n = int(m.group(1))
+            data["listed"] += n
+            data["listing_size"] = max(data["listing_size"], n)
         for reason, rx in _SUMMARY_PHRASES.items():
             pm = rx.search(msg)
             if pm:
@@ -183,7 +236,7 @@ class RunStatsCollector:
         key = (site or self._site or "").strip().lower()
         if not key:
             return None
-        return self._sites.setdefault(key, _new_site())
+        return self._sites.setdefault(key, _new_site(key))
 
     # ── output ─────────────────────────────────────────────────────────────
 
@@ -200,36 +253,19 @@ class RunStatsCollector:
 
     def to_dict(self) -> dict:
         with self._lock:
-            sites = {}
-            for name, d in self._sites.items():
-                rejected_total = sum(d["rejected"].values())
-                sites[name] = {
-                    "listed":         max(d["listed"], rejected_total + d["saved"]),
-                    "saved":          d["saved"],
-                    "keywords_done":  d["keywords_done"],
-                    "rejected":       dict(d["rejected"]),
-                    "rejected_total": rejected_total,
-                }
+            sites = {name: _site_view(d) for name, d in self._sites.items()}
             return {"sites": sites, "totals": self._totals(sites)}
 
     def _totals(self, sites: dict = None) -> dict:
         if sites is None:
-            sites = {}
-            for name, d in self._sites.items():
-                rejected_total = sum(d["rejected"].values())
-                sites[name] = {
-                    "listed":         max(d["listed"], rejected_total + d["saved"]),
-                    "saved":          d["saved"],
-                    "keywords_done":  d["keywords_done"],
-                    "rejected":       d["rejected"],
-                    "rejected_total": rejected_total,
-                }
+            sites = {name: _site_view(d) for name, d in self._sites.items()}
         totals = {
             "sites_scanned":  len(sites),
             "listed":         sum(s["listed"] for s in sites.values()),
             "saved":          sum(s["saved"] for s in sites.values()),
             "keywords_done":  sum(s["keywords_done"] for s in sites.values()),
             "rejected_total": sum(s["rejected_total"] for s in sites.values()),
+            "ai_matched":     sum(s.get("ai_matched", 0) for s in sites.values()),
             "rejected":       {k: 0 for k in REASON_KEYS},
         }
         for s in sites.values():

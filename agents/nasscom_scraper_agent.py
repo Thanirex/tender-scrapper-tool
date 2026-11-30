@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 
 class NasscomScraperAgent:
@@ -33,21 +34,34 @@ class NasscomScraperAgent:
                 items = page.locator("#PressReleases li").all()
                 log(f"   ↳ {len(items)} RFP entries on page.")
 
-                n_title_miss = n_neg = n_no_pdf = n_dup = n_err = 0
+                # Full text of each <li>, with the "Click here" link text
+                # stripped, is the title — read once so the AI gate can
+                # screen the titles that miss this keyword before the loop.
+                titles = []
                 for item in items:
                     try:
-                        # Full text of <li>, strip out "Click here" link text to get clean title
                         raw = item.text_content().strip()
-                        title = re.sub(r'\s*\|\s*click\s+here', '', raw, flags=re.IGNORECASE)
-                        title = re.sub(r'\s*click\s+here', '', title, flags=re.IGNORECASE)
-                        title = title.rstrip(' -|').strip()
+                        t = re.sub(r'\s*\|\s*click\s+here', '', raw, flags=re.IGNORECASE)
+                        t = re.sub(r'\s*click\s+here', '', t, flags=re.IGNORECASE)
+                        titles.append(t.rstrip(' -|').strip())
+                    except Exception:
+                        titles.append("")
+                relevance_gate.prescreen(self, "nasscom", keyword, [
+                    (t, "", "") for t in titles if t and not keyword_matches(keyword, t)
+                ], team_id, log)
 
+                n_title_miss = n_neg = n_no_pdf = n_dup = n_err = 0
+                for item, title in zip(items, titles):
+                    try:
                         if not title:
                             continue
 
+                        ai = None
                         if not keyword_matches(keyword, title):
-                            n_title_miss += 1
-                            continue
+                            ai = relevance_gate.rescue(self, "nasscom", keyword, title, "", team_id, log)
+                            if not ai:
+                                n_title_miss += 1
+                                continue
 
                         neg = find_negative_keyword(title, team_id=team_id)
                         if neg:
@@ -102,6 +116,8 @@ class NasscomScraperAgent:
                             "tender_dir": str(tender_dir),
                             "site":       "nasscom",
                         }
+                        if ai and not relevance_gate.confirm(rec, ai, log):
+                            continue
                         results.append(rec)
 
                         if on_result_ready:

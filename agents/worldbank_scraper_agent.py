@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 # Suppress InsecureRequestWarning for verify=False fallback
 import urllib3
@@ -68,6 +69,12 @@ class WorldBankScraperAgent:
         skipped = 0
         n_neg = n_dup = n_opened = 0
 
+        # AI gate: screen the rows that miss this keyword (cached, CNK only)
+        relevance_gate.prescreen(self, "worldbank", keyword, [
+            (i["title"], i["url"], i.get("row_text", "")) for i in items
+            if not keyword_matches(keyword, i.get("row_text") or i["title"])
+        ], team_id, log)
+
         # We need a Playwright context for detail extraction if we aren't already in the loop
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -80,9 +87,12 @@ class WorldBankScraperAgent:
 
                     # Keyword match against full row text (covers all columns)
                     searchable = raw_text if raw_text else title
+                    ai = None
                     if not keyword_matches(keyword, searchable):
-                        skipped += 1
-                        continue
+                        ai = relevance_gate.rescue(self, "worldbank", keyword, title, url, team_id, log)
+                        if not ai:
+                            skipped += 1
+                            continue
 
                     neg = find_negative_keyword(title, searchable, team_id=team_id)
                     if neg:
@@ -98,6 +108,8 @@ class WorldBankScraperAgent:
                     n_opened += 1
                     log(f"   📄 Opening: {title[:70]}")
                     rec = self._extract_detail(ctx, url, keyword, title, base, log, db)
+                    if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                        rec = None
                     if rec:
                         results.append(rec)
                         if on_result_ready:

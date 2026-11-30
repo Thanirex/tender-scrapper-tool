@@ -43,6 +43,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 from date_utils import is_deadline_active, IST
 
 _HEADERS = {
@@ -241,6 +242,14 @@ class MercyCorpsScraperAgent:
 
         n_miss = n_neg = n_closed = n_dup = n_opened = n_err = 0
 
+        # AI gate: screen the titles that miss this keyword (cached, CNK only)
+        relevance_gate.prescreen(self, "mercycorps", keyword, [
+            (r["title"], r["url"], " · ".join(p for p in (r["office"], r["countries"]) if p))
+            for r in rows
+            if not keyword_matches(keyword, r["title"], " ".join(
+                p for p in (r["title"], r["office"], r["countries"]) if p))
+        ], team_id, log)
+
         for row in rows:
             try:
                 title = row["title"]
@@ -251,9 +260,12 @@ class MercyCorpsScraperAgent:
                 )
 
                 # 1. Positive keyword — whole-word (keyword_utils), never substring
+                ai = None
                 if not keyword_matches(keyword, title, listing_text):
-                    n_miss += 1
-                    continue
+                    ai = relevance_gate.rescue(self, "mercycorps", keyword, title, url, team_id, log)
+                    if not ai:
+                        n_miss += 1
+                        continue
 
                 # 2. Negative keywords — stage 1, on what the listing shows
                 neg = find_negative_keyword(title, team_id=team_id)
@@ -282,6 +294,8 @@ class MercyCorpsScraperAgent:
                 rec = self._extract_detail(
                     row, keyword, base, log, db=db, team_id=team_id
                 )
+                if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                    rec = None
                 if rec:
                     results.append(rec)
                     if on_result_ready:

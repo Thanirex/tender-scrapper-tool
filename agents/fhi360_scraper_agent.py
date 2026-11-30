@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 _JS_DIAG = """
 () => ({
@@ -142,6 +143,12 @@ class FHI360ScraperAgent:
 
         base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "fhi360"
 
+        # AI gate: screen the titles that miss this keyword (cached, CNK only)
+        relevance_gate.prescreen(self, "fhi360", keyword, [
+            (s["title"], (s["links"] or [self.PAGE_URL])[0], s["text"]) for s in solicitations
+            if not keyword_matches(keyword, s["title"])
+        ], team_id, log)
+
         n_miss = n_neg = n_dup = 0
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -152,9 +159,14 @@ class FHI360ScraperAgent:
                     text  = sol["text"]
                     links = sol["links"]
 
+                    ai = None
                     if not keyword_matches(keyword, title):
-                        n_miss += 1
-                        continue
+                        ai = relevance_gate.rescue(self, "fhi360", keyword, title,
+                                                   links[0] if links else self.PAGE_URL,
+                                                   team_id, log)
+                        if not ai:
+                            n_miss += 1
+                            continue
 
                     neg = find_negative_keyword(title, text, team_id=team_id)
                     if neg:
@@ -204,6 +216,8 @@ class FHI360ScraperAgent:
                         "tender_dir": str(tender_dir),
                         "site":       "fhi360",
                     }
+                    if ai and not relevance_gate.confirm(rec, ai, log):
+                        continue
                     results.append(rec)
                     if on_result_ready:
                         on_result_ready(rec)

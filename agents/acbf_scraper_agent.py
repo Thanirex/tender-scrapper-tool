@@ -6,6 +6,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 
 class ACBFScraperAgent:
@@ -47,6 +48,12 @@ class ACBFScraperAgent:
         n_title_miss = n_neg = n_dup = n_opened = 0
         base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "acbf"
 
+        # AI gate: screen the titles that miss this keyword (cached, CNK only)
+        relevance_gate.prescreen(self, "acbf", keyword, [
+            (i.get("title", ""), i.get("url", ""), "") for i in items
+            if i.get("title") and i.get("url") and not keyword_matches(keyword, i["title"])
+        ], team_id, log)
+
         for item in items:
             title = item.get("title", "")
             url   = item.get("url", "")
@@ -54,9 +61,12 @@ class ACBFScraperAgent:
             if not title or not url:
                 continue
 
+            ai = None
             if not keyword_matches(keyword, title):
-                n_title_miss += 1
-                continue
+                ai = relevance_gate.rescue(self, "acbf", keyword, title, url, team_id, log)
+                if not ai:
+                    n_title_miss += 1
+                    continue
 
             neg = find_negative_keyword(title, team_id=team_id)
             if neg:
@@ -76,6 +86,8 @@ class ACBFScraperAgent:
                 ctx = browser.new_context()
                 try:
                     rec = self._extract_detail(ctx, url, keyword, title, item.get("deadline", ""), base, log, db, team_id=team_id)
+                    if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                        rec = None
                     if rec:
                         results.append(rec)
                         if on_result_ready:

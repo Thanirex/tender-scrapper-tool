@@ -1,0 +1,13 @@
+{
+    "_readme": "AI relevance gate (relevance_gate.py): tenders whose title lacks the searched keyword are screened by Gemini Flash-Lite against company_profile.json; in-scope ones are opened, scope-checked on their description, and saved as an 'AI match'. Needs GEMINI_FLASH_API_KEY in .env (free tier is fine — calls are spaced and budgeted). Set enabled to false to switch it off.",
+    "enabled": true,
+    "model": "gemini-2.5-flash-lite",
+    "api_key_env": "GEMINI_FLASH_API_KEY",
+    "accept": ["relevant", "maybe"],
+    "max_rescues_per_site": 10,
+    "batch_size": 40,
+    "min_seconds_between_calls": 5,
+    "max_calls_per_day": 900,
+    "pause_after_rate_limit_s": 600,
+    "detail_chars": 6000
+}

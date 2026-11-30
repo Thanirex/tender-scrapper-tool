@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from date_utils import is_within_24h_ist, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 # ReliefWeb job river pages are server-rendered (Drupal) — plain HTTP works,
 # no Playwright needed.  The official API (api.reliefweb.int) v1 is
@@ -56,22 +57,42 @@ class ReliefWebScraperAgent:
 
         # Per-keyword tallies so the closing summary can explain exactly
         # where every listed job went instead of ending in silence.
-        n_checked = n_title_miss = n_neg = n_stale = n_dup = n_opened = 0
+        n_checked = n_title_miss = n_neg = n_stale = n_dup = n_opened = n_err = 0
 
+        page_html = ""
         try:
             resp = requests.get(self.LIST_URL, params={"search": keyword},
                                 headers=_HEADERS, timeout=45)
             resp.raise_for_status()
+            # The site's bot protection answers "202 Accepted" with an empty
+            # body (x-amzn-waf-action: challenge). That passes
+            # raise_for_status but holds no jobs — report it as an error
+            # instead of letting it look like "0 jobs found".
+            if resp.status_code == 202 or not resp.text.strip():
+                waf = resp.headers.get("x-amzn-waf-action", "")
+                raise RuntimeError(
+                    f"blocked by the site's bot protection (HTTP {resp.status_code}"
+                    f"{', WAF ' + waf if waf else ', empty page'})"
+                )
+            page_html = resp.text
         except Exception as e:
-            log(f"❌ ReliefWeb search failed: {e}")
-            return results
-        page_html = resp.text
+            n_err += 1
+            log(f"❌ ReliefWeb search error: {e}")
 
-        while True:
+        while page_html:
             cards = self._parse_cards(page_html)
             log(f"   📄 Page {page_num}: {len(cards)} job(s) listed")
             if not cards:
                 break
+
+            # AI gate: screen this page's fresh postings whose title lacks the
+            # keyword (the site's search matched it in the text; CNK only)
+            relevance_gate.prescreen(self, "reliefweb", keyword, [
+                (c["title"], c["url"], "") for c in cards
+                if c["title"] and c["url"] and not keyword_matches(keyword, c["title"])
+                and not (c.get("posted")
+                         and not is_date_or_deadline_valid(c["posted"], max_age_hours))
+            ], team_id, log)
 
             for card in cards:
                 title = card["title"]
@@ -81,9 +102,12 @@ class ReliefWebScraperAgent:
                 seen_urls.add(url)
                 n_checked += 1
 
+                ai = None
                 if not keyword_matches(keyword, title):
-                    n_title_miss += 1
-                    continue
+                    ai = relevance_gate.rescue(self, "reliefweb", keyword, title, url, team_id, log)
+                    if not ai:
+                        n_title_miss += 1
+                        continue
 
                 neg = find_negative_keyword(title, team_id=team_id)
                 if neg:
@@ -108,6 +132,8 @@ class ReliefWebScraperAgent:
                 n_opened += 1
                 log(f"   📄 Opening: {title[:70]}")
                 rec = self._extract_detail(url, keyword, title, base, log, db, max_age_hours=max_age_hours, team_id=team_id)
+                if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                    rec = None
                 if rec:
                     results.append(rec)
                     if on_result_ready:
@@ -134,12 +160,14 @@ class ReliefWebScraperAgent:
                 break
 
         # ── Closing summary: account for every job that was listed ──────────
+        # Wording follows the report-card contract (SCRAPING_CONSTRAINTS §12)
+        # so run_stats.py can read it — keep the phrases as they are.
         log(
-            f"   📊 '{keyword}' summary: {n_checked} job(s) scanned across "
-            f"{page_num} page(s) → {n_title_miss} without '{keyword}' in the title, "
-            f"{n_stale} matched but older than 24h, {n_dup} already collected, "
-            f"{n_neg} blocked by negative keywords, {n_opened} fully checked, "
-            f"{len(results)} saved"
+            f"   📊 '{keyword}' summary on ReliefWeb: {n_checked} job(s) listed across "
+            f"{page_num} page(s) → {n_title_miss} without the keyword in the title, "
+            f"{n_stale} older than {max_age_hours}h, {n_dup} already collected, "
+            f"{n_neg} blocked by negative keywords, {n_err} errored, "
+            f"{n_opened} opened for full check, {len(results)} saved"
         )
         if not results and n_stale:
             log(f"   ℹ️ Every keyword match was posted more than 24 hours ago — "

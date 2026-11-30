@@ -32,6 +32,20 @@ def _tender_type_of(summary: dict) -> str:
     return "job" if str(summary.get(_JOB_FIELD, "")).strip().lower() == "yes" else "tender"
 
 
+def _ai_match_of(url: str, title: str) -> "str | None":
+    """Reason text when relevance_gate rescued this tender, else None.
+
+    The gate notes each tender it confirms just before the agent hands it
+    over; the save below happens in the same thread, so reading the note here
+    tags every scraper on both runners without touching their save callbacks.
+    """
+    try:
+        from relevance_gate import pop_saved_note
+        return pop_saved_note(url or "", title or "") or None
+    except Exception:
+        return None
+
+
 def _compact_details(details: dict, limit: int = 240) -> str:
     """Smallest useful JSON form of an audit entry's details, within `limit` chars.
 
@@ -512,6 +526,10 @@ class TenderDB:
                 self._add_col(conn, _t, "reviewed_by_name", "TEXT")
                 self._add_col(conn, _t, "reviewed_at",      "TEXT")
                 self._add_col(conn, _t, "tender_type",      _type_col)
+                # ai_match: the AI gate's reason when the title lacked the
+                # keyword but the scope matched (relevance_gate.py); NULL for
+                # ordinary keyword matches. TEXT without DEFAULT for MySQL.
+                self._add_col(conn, _t, "ai_match",         "TEXT")
 
             conn.execute(f"""
                 CREATE TABLE IF NOT EXISTS tender_comments (
@@ -702,12 +720,13 @@ class TenderDB:
             cur = conn.execute(
                 """INSERT INTO found_tenders
                    (session_id, keyword, title, url, site, published_date,
-                    summary_json, tender_dir, found_at, team_id, tender_type)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    summary_json, tender_dir, found_at, team_id, tender_type,
+                    ai_match)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, keyword, title, url or None, site,
                  published_date or "", json.dumps(summary or {}),
                  tender_dir or "", now, team_id or "cnk",
-                 _tender_type_of(summary)),
+                 _tender_type_of(summary), _ai_match_of(url, title)),
             )
             return cur.lastrowid
 
@@ -1333,12 +1352,13 @@ class TenderDB:
             cur = conn.execute(
                 """INSERT INTO cron_tenders
                    (run_id, keyword, title, url, site, published_date,
-                    summary_json, tender_dir, found_at, team_id, tender_type)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    summary_json, tender_dir, found_at, team_id, tender_type,
+                    ai_match)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (run_id, keyword, title, url or None, site,
                  published_date or "", json.dumps(summary or {}),
                  tender_dir or "", now, team_id or "cnk",
-                 _tender_type_of(summary)),
+                 _tender_type_of(summary), _ai_match_of(url, title)),
             )
             return cur.lastrowid
 

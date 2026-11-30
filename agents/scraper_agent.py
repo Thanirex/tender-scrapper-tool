@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 _STEALTH_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -238,6 +239,16 @@ class ScraperAgent:
                             "title": parts[0] if parts else "",
                             "text":  " ".join(parts),
                         })
+                # AI gate: the site's search matched these listing titles
+                # somewhere in the posting — screen the ones whose title lacks
+                # the keyword (cached, CNK only). URL is unknown before a
+                # postback row is opened, so "" is its identity here and below.
+                if listing:
+                    relevance_gate.prescreen(self, site_key, keyword, [
+                        (l["title"], "", l["text"]) for l in listing
+                        if l["title"] and not keyword_matches(keyword, l["title"])
+                    ], team_id, log)
+
                 # The browser is still on the results of the search above, so
                 # the first row opened needs no fresh search.
                 on_results_page = True
@@ -248,6 +259,7 @@ class ScraperAgent:
                 n_title_miss = n_neg = n_stale = n_no_date = n_dup = n_err = 0
 
                 for i in range(total):
+                    ai = None   # AI gate note when this row is an AI pick
                     try:
                         if hrefs:
                             if i >= len(hrefs):
@@ -270,9 +282,12 @@ class ScraperAgent:
                             if listed and listed["title"]:
                                 l_title = listed["title"]
                                 if not keyword_matches(keyword, l_title):
-                                    n_title_miss += 1
-                                    log(f"   🚫 Skipping '{l_title[:55]}' — keyword '{keyword}' not in title")
-                                    continue
+                                    ai = relevance_gate.rescue(self, site_key, keyword, l_title,
+                                                               "", team_id, log)
+                                    if not ai:
+                                        n_title_miss += 1
+                                        log(f"   🚫 Skipping '{l_title[:55]}' — keyword '{keyword}' not in title")
+                                        continue
                                 neg = find_negative_keyword(l_title, team_id=team_id)
                                 if neg:
                                     n_neg += 1
@@ -366,10 +381,21 @@ class ScraperAgent:
                                 log(f"   ⚠️ Could not find a stable job URL for '{title[:55]}' — link may not work")
 
                         # ── Keyword relevance check ──────────────────────────────
-                        if not keyword_matches(keyword, title):
-                            n_title_miss += 1
-                            log(f"   🚫 Skipping '{title[:55]}' — keyword '{keyword}' not in title")
-                            continue
+                        # A row already picked by the AI gate from the listing
+                        # skips this. Otherwise, on href sites the title is only
+                        # known now, so the gate judges the description directly.
+                        if not ai and not keyword_matches(keyword, title):
+                            if relevance_gate.enabled(team_id):
+                                try:
+                                    peek = page.locator(site['tender_description_selector']).first.text_content(timeout=10000).strip()
+                                except Exception:
+                                    peek = ""
+                                ai = relevance_gate.check_detail(self, site_key, keyword, title,
+                                                                 current_url, peek, team_id, log)
+                            if not ai:
+                                n_title_miss += 1
+                                log(f"   🚫 Skipping '{title[:55]}' — keyword '{keyword}' not in title")
+                                continue
 
                         neg = find_negative_keyword(title, team_id=team_id)
                         if neg:
@@ -438,6 +464,8 @@ class ScraperAgent:
                             "content": content,
                             "tender_dir": str(tender_dir),
                         }
+                        if ai and not relevance_gate.confirm(rec, ai, log):
+                            continue
                         results.append(rec)
 
                         if on_result_ready:

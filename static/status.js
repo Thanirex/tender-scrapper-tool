@@ -422,7 +422,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td class="rv-td-id">${idTag}</td>
                 <td class="rv-td-title" title="${_esc(t.title || '')}">${_esc(t.title || 'Unknown Opportunity')}</td>
                 <td><span class="site-badge site-${_esc(t.site)}">${_esc((t.site || '').toUpperCase())}</span></td>
-                <td><span class="kw-tag">${_esc(t.keyword || '')}</span></td>
+                <td><span class="kw-tag">${_esc(t.keyword || '')}</span>${t.ai_match
+                    ? ` <span class="rv-pill rv-pill-ai" title="AI match — ${_esc(t.ai_match)}">${icon('sparkle')}AI match</span>`
+                    : ''}</td>
                 <td class="rv-td-src">${method}</td>
                 <td class="rv-td-date">${_prettyDT(t.found_at)}</td>
                 <td>${statusPill}</td>
@@ -493,7 +495,16 @@ document.addEventListener('DOMContentLoaded', () => {
                    listed below.</span>
                </div>`
             : '';
-        mFields.innerHTML = jobNote + (Object.keys(fields).length
+        // Found by the AI relevance gate: the title lacked the keyword but the
+        // scope of work matched — show why, so reviewers can judge the call.
+        const aiNote = t.ai_match
+            ? `<div class="rv-field rv-field-wide rv-field-ai">${icon('sparkle')}
+                   <span><strong>AI match</strong> — the title doesn't contain
+                   '${_esc(t.keyword || '')}', but the AI judged the scope of work
+                   to be ours: ${_esc(t.ai_match)}</span>
+               </div>`
+            : '';
+        mFields.innerHTML = jobNote + aiNote + (Object.keys(fields).length
             ? Object.entries(fields).map(([k, v]) => {
                 const val  = String(v);
                 const wide = val.length > 90 ? ' rv-field-wide' : '';

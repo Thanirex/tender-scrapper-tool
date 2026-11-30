@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_deadline_active
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 # JS snippet to extract RFP/EOI cards from NGOBOX listing page
 _JS_EXTRACT_CARDS = r"""
@@ -116,15 +117,26 @@ class NGOBOXScraperAgent:
 
                 n_title_miss = n_neg = n_stale = n_dup = n_opened = 0
 
+                # AI gate: the site's search matched these somewhere in the
+                # notice — screen the ones whose title lacks the keyword
+                relevance_gate.prescreen(self, "ngobox", keyword, [
+                    (c["title"], c["url"], "") for c in cards
+                    if not keyword_matches(keyword, c["title"])
+                ], team_id, log)
+
                 for card in cards:
                     title     = card["title"]
                     detail_url = card["url"]
                     published = card.get("published", "")
 
                     # ── Keyword filter ──────────────────────────────────────
+                    ai = None
                     if not keyword_matches(keyword, title):
-                        n_title_miss += 1
-                        continue
+                        ai = relevance_gate.rescue(self, "ngobox", keyword, title,
+                                                   detail_url, team_id, log)
+                        if not ai:
+                            n_title_miss += 1
+                            continue
 
                     neg = find_negative_keyword(title, team_id=team_id)
                     if neg:
@@ -135,8 +147,10 @@ class NGOBOXScraperAgent:
                     # ── Deadline active check ────────────────────────────────
                     if published:
                         if not is_deadline_active(published):
+                            # A passed deadline is "closed", not "older than
+                            # 24h" — ⏭ keeps the report card's reason right.
                             n_stale += 1
-                            log(f"   📅 Skipping '{title[:60]}' — deadline expired ({published})")
+                            log(f"   ⏭ Skipping '{title[:60]}' — deadline expired ({published})")
                             continue
                         log(f"   ✅ Deadline active: {published}")
 
@@ -150,15 +164,21 @@ class NGOBOXScraperAgent:
                     log(f"   📄 Opening detail notice: {title[:70]}")
                     base_out = Path(output_dir) if output_dir else DOWNLOADS_DIR / "ngobox"
                     rec = self._extract_detail(ctx, detail_url, keyword, title, published, base_out, log, db, max_age_hours=max_age_hours, team_id=team_id)
+                    if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                        rec = None
                     if rec:
                         results.append(rec)
                         if on_result_ready:
                             on_result_ready(rec)
 
+                # Wording follows the report-card contract (SCRAPING_CONSTRAINTS
+                # §12) so run_stats.py can read it — keep the phrases as they are.
                 log(
-                    f"   📊 [NGOBOX Summary] Keyword '{keyword}': {len(cards)} listed, "
-                    f"{n_title_miss} title-miss, {n_neg} negative, {n_stale} stale, "
-                    f"{n_dup} duplicates, {len(results)} saved"
+                    f"   📊 '{keyword}' summary on NGOBOX: {len(cards)} card(s) listed → "
+                    f"{n_title_miss} without the keyword in the title, "
+                    f"{n_neg} blocked by negative keywords, {n_stale} archived/expired, "
+                    f"{n_dup} already collected, {n_opened} opened for full check, "
+                    f"{len(results)} saved"
                 )
 
             except Exception as e:

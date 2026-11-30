@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 # JS to scrape all tender entries from the DRC listing page.
 # Page uses <article class="tenderList__item"> with data-* attributes
@@ -93,6 +94,17 @@ class DRCScraperAgent:
 
         base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "drc"
 
+        # AI gate: screen the titles that miss this keyword (cached, CNK only)
+        # — only rows that are still open, so no AI call is spent on the
+        # hundreds of archived DRC tenders the listing also carries.
+        relevance_gate.prescreen(self, "drc", keyword, [
+            (r["title"], r["url"], "") for r in rows
+            if not keyword_matches(keyword, r["title"])
+            and r.get("status", "") not in ("archived", "expired", "closed")
+            and (not (r["deadline"] or r["published"])
+                 or is_date_or_deadline_valid(r["deadline"] or r["published"], max_age_hours))
+        ], team_id, log)
+
         n_title_miss = n_neg = n_closed = n_stale = n_dup = n_opened = 0
         for row in rows:
             title     = row["title"]
@@ -102,9 +114,12 @@ class DRCScraperAgent:
             status    = row.get("status", "")
 
             # ── Keyword filter ────────────────────────────────────────
+            ai = None
             if not keyword_matches(keyword, title):
-                n_title_miss += 1
-                continue
+                ai = relevance_gate.rescue(self, "drc", keyword, title, url, team_id, log)
+                if not ai:
+                    n_title_miss += 1
+                    continue
 
             neg = find_negative_keyword(title, team_id=team_id)
             if neg:
@@ -160,6 +175,8 @@ class DRCScraperAgent:
                 )
                 try:
                     rec = self._extract_detail(ctx, url, keyword, title, published, deadline, base, log, db, team_id=team_id)
+                    if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                        rec = None
                     if rec:
                         results.append(rec)
                         if on_result_ready:

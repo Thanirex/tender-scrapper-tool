@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from date_utils import get_max_age_hours
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
+import relevance_gate
 
 
 def _is_due_date_active(due_str: str) -> bool:
@@ -105,14 +106,23 @@ class JSIScraperAgent:
 
         base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "jsi"
 
+        # AI gate: screen the titles that miss this keyword (cached, CNK only)
+        relevance_gate.prescreen(self, "jsi", keyword, [
+            (e["title"], e["url"], "") for e in entries
+            if not keyword_matches(keyword, e["title"])
+        ], team_id, log)
+
         n_title_miss = n_neg = n_dup = n_opened = 0
         for entry in entries:
             title = entry["title"]
             url   = entry["url"]
 
+            ai = None
             if not keyword_matches(keyword, title):
-                n_title_miss += 1
-                continue
+                ai = relevance_gate.rescue(self, "jsi", keyword, title, url, team_id, log)
+                if not ai:
+                    n_title_miss += 1
+                    continue
 
             neg = find_negative_keyword(title, team_id=team_id)
             if neg:
@@ -132,6 +142,8 @@ class JSIScraperAgent:
                 ctx     = browser.new_context(accept_downloads=True)
                 try:
                     rec = self._extract_detail(ctx, url, keyword, title, base, log, db, team_id=team_id)
+                    if rec and ai and not relevance_gate.confirm(rec, ai, log):
+                        rec = None
                     if rec:
                         results.append(rec)
                         if on_result_ready:

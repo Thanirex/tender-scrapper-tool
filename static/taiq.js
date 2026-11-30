@@ -374,7 +374,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="rr-kpi rr-kpi-saved">
                     <span class="rr-kpi-label">✓ Tenders saved</span>
                     <span class="rr-kpi-num">${_num(t.saved)}</span>
-                    <span class="rr-kpi-sub">${t.saved ? 'ready for review below' : 'nothing new this run'}</span>
+                    <span class="rr-kpi-sub">${t.saved
+                        ? (t.ai_matched ? `incl. ✨ ${_num(t.ai_matched)} AI match${t.ai_matched > 1 ? 'es' : ''}` : 'ready for review below')
+                        : 'nothing new this run'}</span>
                 </div>
                 <div class="rr-kpi">
                     <span class="rr-kpi-label">Filtered out</span>
@@ -483,6 +485,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const pills = [];
         if (s.saved > 0)  pills.push(`<span class="rr-pill rr-pill-saved">✓ ${_num(s.saved)} saved</span>`);
+        if (s.ai_matched > 0) pills.push(`<span class="rr-pill rr-pill-ai" title="Title lacked the keyword; the AI confirmed the scope">✨ ${_num(s.ai_matched)} AI match${s.ai_matched > 1 ? 'es' : ''}</span>`);
         if (errors > 0)   pills.push(`<span class="rr-pill rr-pill-error">⚠ ${_num(errors)} error${errors > 1 ? 's' : ''}</span>`);
         if (state === 'empty')    pills.push('<span class="rr-pill rr-pill-empty">○ No results</span>');
         if (state === 'filtered') pills.push('<span class="rr-pill rr-pill-filtered">Nothing new</span>');
@@ -685,6 +688,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="card-meta">
                     <span class="site-badge site-${t.site}">${(t.site || '').toUpperCase()}</span>
                     <span class="kw-tag">${t.keyword || ''}</span>
+                    ${t.ai_match ? `<span class="ai-chip" title="AI match — ${_esc(t.ai_match)}">✨ AI match</span>` : ''}
                     ${rvChip}
                 </div>
                 <h4>${t.title || 'Unknown Opportunity'}</h4>
