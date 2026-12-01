@@ -385,7 +385,7 @@ class ScraperAgent:
                         # skips this. Otherwise, on href sites the title is only
                         # known now, so the gate judges the description directly.
                         if not ai and not keyword_matches(keyword, title):
-                            if relevance_gate.enabled(team_id):
+                            if relevance_gate.enabled(team_id, log):
                                 try:
                                     peek = page.locator(site['tender_description_selector']).first.text_content(timeout=10000).strip()
                                 except Exception:

@@ -109,10 +109,42 @@ def _config(team_id: str) -> dict:
         return cfg
 
 
-def enabled(team_id: str) -> bool:
-    """True when the team has the gate on AND its API key is set."""
+_keyless_warned_day = ""
+
+
+def enabled(team_id: str, log=None) -> bool:
+    """True when the team has the gate on AND its API key is set.
+
+    Switched on in relevance_gate.json but no key in this server's
+    environment is a setup mistake, not "AI said no" — so when `log` is
+    given it says so, once per IST day (one line per daily run), instead of
+    staying silent.
+    """
+    global _keyless_warned_day
     cfg = _config(team_id)
-    return bool(cfg.get("enabled")) and bool(os.getenv(cfg["api_key_env"], "").strip())
+    if not cfg.get("enabled"):
+        return False
+    if os.getenv(cfg["api_key_env"], "").strip():
+        if log is not None:
+            today = now_ist_naive().date().isoformat()
+            with _lock:
+                first = _keyless_warned_day != "on:" + today
+                _keyless_warned_day = "on:" + today
+            if first:
+                log(f"🧠 AI gate active for {team_id.upper()} — titles without the keyword "
+                    f"are checked by {_live_model(cfg) or cfg['model']} (key found)")
+        return True
+    if log is not None:
+        today = now_ist_naive().date().isoformat()
+        with _lock:
+            first = _keyless_warned_day != today
+            _keyless_warned_day = today
+        if first:
+            log(f"⚠️ [AI gate] Switched on for {team_id.upper()} in relevance_gate.json, "
+                f"but {cfg['api_key_env']} is not set on this server — titles without "
+                f"the keyword are NOT being checked by AI this run. Add the key to the "
+                f"server's .env / Docker environment and restart the container.")
+    return False
 
 
 # ── Company profile ────────────────────────────────────────────────────────
@@ -470,7 +502,7 @@ def prescreen(agent, site: str, keyword: str, items, team_id: str, log) -> None:
     did not match. Safe to call with anything — returns quietly when the gate
     is off for this team.
     """
-    if not enabled(team_id):
+    if not enabled(team_id, log):
         return
     cfg  = _config(team_id)
     prof = _profile(team_id, cfg, log)
@@ -610,7 +642,7 @@ def check_detail(agent, site: str, keyword: str, title: str, url: str, text: str
 
     Returns a confirmed note (no second check needed) or None.
     """
-    if not title or not enabled(team_id):
+    if not title or not enabled(team_id, log):
         return None
     cfg  = _config(team_id)
     prof = _profile(team_id, cfg, log)
