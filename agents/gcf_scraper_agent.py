@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 from date_utils import is_deadline_active, IST
 
 # ── Selectors ────────────────────────────────────────────────────────────────
@@ -385,6 +386,8 @@ class GreenClimateFundScraperAgent:
                 # The browser is closed before on_result_ready runs, so it isn't
                 # held open during the slow summarizer call.
                 rec = self._extract_detail(row, url, keyword, base, log, db=db, team_id=team_id)
+                if rec and not deadline_gate.still_open(rec, log, team_id):
+                    rec = None
                 if rec and ai and not relevance_gate.confirm(rec, ai, log):
                     rec = None
                 if rec:

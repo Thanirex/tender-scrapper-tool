@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 
 class NasscomScraperAgent:
@@ -116,6 +117,8 @@ class NasscomScraperAgent:
                             "tender_dir": str(tender_dir),
                             "site":       "nasscom",
                         }
+                        if not deadline_gate.still_open(rec, log, team_id):
+                            continue
                         if ai and not relevance_gate.confirm(rec, ai, log):
                             continue
                         results.append(rec)

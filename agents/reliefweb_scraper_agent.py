@@ -11,6 +11,7 @@ from paths import DOWNLOADS_DIR
 from date_utils import is_within_24h_ist, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 # ReliefWeb job river pages are server-rendered (Drupal) — plain HTTP works,
 # no Playwright needed.  The official API (api.reliefweb.int) v1 is
@@ -132,6 +133,8 @@ class ReliefWebScraperAgent:
                 n_opened += 1
                 log(f"   📄 Opening: {title[:70]}")
                 rec = self._extract_detail(url, keyword, title, base, log, db, max_age_hours=max_age_hours, team_id=team_id)
+                if rec and not deadline_gate.still_open(rec, log, team_id):
+                    rec = None
                 if rec and ai and not relevance_gate.confirm(rec, ai, log):
                     rec = None
                 if rec:

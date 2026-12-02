@@ -10,6 +10,7 @@ from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 
 class AUScraperAgent:
@@ -90,6 +91,8 @@ class AUScraperAgent:
                     log(f"   📄 Opening: {title[:70]}")
                     base = Path(output_dir) if output_dir else DOWNLOADS_DIR / "au"
                     rec = self._extract_tender(ctx, url, keyword, title, release_date, base, log, db, team_id=team_id)
+                    if rec and not deadline_gate.still_open(rec, log, team_id):
+                        rec = None
                     if rec and ai and not relevance_gate.confirm(rec, ai, log):
                         rec = None
                     if rec:

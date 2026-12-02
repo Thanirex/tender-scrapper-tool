@@ -463,6 +463,7 @@ Sites whose title is only known on the detail page (AfDB, Job-in-*) use
   The `(title, url)` passed to `prescreen` and `rescue` must be identical — it
   is the cache key. Not wired: UNGM (off), LIC (TMI only), Gatsby Africa (keeps
   only keyword-matched links, nothing to screen).
+  The deadline check (§15) goes directly **before** the `confirm()` line.
 
 ---
 
@@ -492,3 +493,38 @@ Sites whose title is only known on the detail page (AfDB, Job-in-*) use
   specification, cover-letter, misc and contract documents. Fill-in forms and
   spreadsheets are downloaded but not sent to Level 1.
 - The portal is GIZ-wide (all countries), not India-only.
+
+---
+
+## 15. Deadline Check — Step 1 of Level 1 (CNK, added 2026-12-02)
+
+`deadline_gate.py`. Several sites show no deadline on their listing (ACBF's is
+always empty, Nasscom's lives only in the PDF), so expired tenders — especially
+AI-matched ones from the whole listing — reached the full Level 1 read. Now,
+after the documents are downloaded and **before** Level 1:
+
+1. Listing deadline (`rec["deadline"]`) already passed → reject.
+2. Flash-Lite reads the opening of the notice + up to 4 documents, plus every
+   line mentioning a deadline / closing / submission / publication date, and
+   returns the submission deadline and published date (latest deadline if an
+   extension is shown; null rather than a guess).
+3. Document deadline passed → reject, **unless** the listing shows a later,
+   still-open deadline (site-side extension wins).
+4. No deadline anywhere and published more than
+   `max_age_without_deadline_days` (180) ago → reject.
+5. Otherwise → Level 1. "Rolling basis" / no date → Level 1.
+
+Rejections log `⏭ … not sent to Level 1` (report card: archived or expired);
+a pass logs `🗓️ Deadline check: open until …`. Verdicts are cached per tender
+in the AI gate's SQLite cache, so a tender is checked once. Uses the AI gate's
+free-tier key, throttle and daily budget. **Fails open**: no key, rate limit
+or an unreadable answer → Level 1 as before.
+
+Switch: `"deadline_check": true` in `configs/teams/cnk/relevance_gate.json`
+(needs `"enabled": true` there too). Wiring, before the AI `confirm()`:
+```python
+if rec and not deadline_gate.still_open(rec, log, team_id):
+    rec = None
+```
+Verified 2026-12-02 with the real key: Nasscom 12 of 13 opened RFPs and ACBF
+5 of 9 stopped as expired; every survivor genuinely open (Jan 2027 / rolling).

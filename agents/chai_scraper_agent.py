@@ -9,6 +9,7 @@ from paths import DOWNLOADS_DIR
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 # JS to collect RFP entries from the CHAI resource-center listing page.
 # The page is pre-filtered to RFPs sorted by date desc via URL query params.
@@ -185,6 +186,8 @@ class CHAIScraperAgent:
                 ctx     = browser.new_context(accept_downloads=True)
                 try:
                     rec = self._extract_detail(ctx, url, keyword, title, published, base, log, db, max_age_hours=max_age_hours, team_id=team_id)
+                    if rec and not deadline_gate.still_open(rec, log, team_id):
+                        rec = None
                     if rec and ai and not relevance_gate.confirm(rec, ai, log):
                         rec = None
                     if rec:

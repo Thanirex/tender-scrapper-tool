@@ -13,6 +13,7 @@ from paths import DOWNLOADS_DIR
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 _STEALTH_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -464,6 +465,8 @@ class ScraperAgent:
                             "content": content,
                             "tender_dir": str(tender_dir),
                         }
+                        if not deadline_gate.still_open(rec, log, team_id):
+                            continue
                         if ai and not relevance_gate.confirm(rec, ai, log):
                             continue
                         results.append(rec)

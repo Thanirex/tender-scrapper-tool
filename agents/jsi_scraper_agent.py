@@ -10,6 +10,7 @@ from date_utils import get_max_age_hours
 from paths import DOWNLOADS_DIR
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 
 def _is_due_date_active(due_str: str) -> bool:
@@ -142,6 +143,8 @@ class JSIScraperAgent:
                 ctx     = browser.new_context(accept_downloads=True)
                 try:
                     rec = self._extract_detail(ctx, url, keyword, title, base, log, db, team_id=team_id)
+                    if rec and not deadline_gate.still_open(rec, log, team_id):
+                        rec = None
                     if rec and ai and not relevance_gate.confirm(rec, ai, log):
                         rec = None
                     if rec:

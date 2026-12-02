@@ -9,6 +9,7 @@ from paths import DOWNLOADS_DIR
 from date_utils import is_within_cutoff_ist, extract_date_from_text, get_max_age_hours, is_date_or_deadline_valid
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 # JS to scrape all tender entries from the DRC listing page.
 # Page uses <article class="tenderList__item"> with data-* attributes
@@ -175,6 +176,8 @@ class DRCScraperAgent:
                 )
                 try:
                     rec = self._extract_detail(ctx, url, keyword, title, published, deadline, base, log, db, team_id=team_id)
+                    if rec and not deadline_gate.still_open(rec, log, team_id):
+                        rec = None
                     if rec and ai and not relevance_gate.confirm(rec, ai, log):
                         rec = None
                     if rec:

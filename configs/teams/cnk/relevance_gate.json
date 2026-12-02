@@ -10,5 +10,7 @@
     "min_seconds_between_calls": 5,
     "max_calls_per_day": 900,
     "pause_after_rate_limit_s": 600,
-    "detail_chars": 6000
+    "detail_chars": 6000,
+    "deadline_check": true,
+    "max_age_without_deadline_days": 180
 }

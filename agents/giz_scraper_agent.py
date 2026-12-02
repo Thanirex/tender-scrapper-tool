@@ -49,6 +49,7 @@ from paths import DOWNLOADS_DIR
 from date_utils import get_max_age_hours, is_within_cutoff_ist, is_deadline_active
 from keyword_utils import keyword_matches, find_negative_keyword
 import relevance_gate
+import deadline_gate
 
 SITE = "giz"
 BASE_URL  = "https://ausschreibungen.giz.de"
@@ -506,6 +507,8 @@ class GIZScraperAgent:
                 n_opened += 1
                 log(f"   📄 Opening: {row['ref_no']} {title[:70]}".replace("  ", " "))
                 rec = self._extract_detail(row, keyword, base, log, db=db, team_id=team_id)
+                if rec and not deadline_gate.still_open(rec, log, team_id):
+                    rec = None
                 if rec and ai and not relevance_gate.confirm(rec, ai, log):
                     rec = None
                 if rec:

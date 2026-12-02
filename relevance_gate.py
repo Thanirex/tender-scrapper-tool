@@ -64,6 +64,9 @@ _DEFAULTS = {
     "max_calls_per_day": 900,
     "pause_after_rate_limit_s": 600,
     "detail_chars": 6000,
+    # deadline_gate.py — step 1 of Level 1 (off unless the team switches it on)
+    "deadline_check": False,
+    "max_age_without_deadline_days": 180,
 }
 
 # Bump when a prompt changes meaningfully — cached verdicts are then redone.
